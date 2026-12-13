@@ -38,7 +38,7 @@ Files: `config.py`, `connections.py`, `cli.py`, `server.py`,
 - [x] Add `generate_configs(..., clients=None)`, preserve the original default,
   and opt-in `prepare_connections(..., clients=None, xdg_config_home=None)`.
 - [x] Accept the `muse` client in CLI and server, then pass tests.
-- [ ] Commit the tested client integration (combined with Task 2; see ledger).
+- [x] Commit the tested client integration (combined with Task 2; see ledger).
 
 ## Task 2: Muse application gateway
 
@@ -54,10 +54,10 @@ Files: new `gateway.py`, `tests/test_gateway.py`, CLI, optional dependencies,
   private-heavy searches, malformed/large input, host/origin rejection and writes.
 - [x] Document HTTPS deployment requirements and actual external blockers.
 - [x] Run the full suite, lint/format, build and an HTTP-to-MCP synthetic handoff.
-- [ ] Review the whole branch, fix material findings and commit.
+- [x] Review the whole branch, fix material findings and commit.
 
 ## External verification
 
 - [ ] Muse Code native tool call (requires installed/authenticated Muse).
 - [ ] Muse application custom connector (requires account and HTTPS endpoint).
-- [ ] Publish the branch only after code, tests and docs contain no private data.
+- [x] Publish the branch only after code, tests and docs contain no private data.
