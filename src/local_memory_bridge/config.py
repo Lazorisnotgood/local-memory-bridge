@@ -6,6 +6,16 @@ import sys
 
 from .errors import VaultError
 
+CLIENTS = ("codex", "claude", "antigravity", "muse")
+
+
+def selected_clients(clients=None):
+    selected = CLIENTS[:3] if clients is None else tuple(clients)
+    if not selected or len(set(selected)) != len(selected) or any(x not in CLIENTS for x in selected):
+        raise VaultError("invalid_client_selection")
+    return selected
+
+
 RULES = """# Shared local memory
 
 At task start, read the current handoff and search for relevant past decisions.
@@ -18,14 +28,15 @@ Do not store passwords, API keys, patient identifiers, or raw tool/environment d
 """
 
 
-def generate_configs(output, vault, project):
+def generate_configs(output, vault, project, *, clients=None):
+    clients = selected_clients(clients)
     output = Path(output)
-    names = ("codex.toml", "claude.json", "antigravity.json", "MEMORY_RULES.md")
+    names = [x + (".toml" if x == "codex" else ".json") for x in clients] + ["MEMORY_RULES.md"]
     if any((output / name).exists() for name in names):
         raise VaultError("config_target_exists")
     output.mkdir(parents=True, exist_ok=True)
     payloads = {}
-    for client in ("codex", "claude", "antigravity"):
+    for client in clients:
         args = [
             "-m",
             "local_memory_bridge.cli",
@@ -44,6 +55,22 @@ def generate_configs(output, vault, project):
                 + "\n".join(k + " = " + json.dumps(v, ensure_ascii=False) for k, v in server.items())
                 + "\n"
             )
+        elif client == "muse":
+            entry = {
+                "command": sys.executable,
+                "args": args,
+                "transport": "stdio",
+                "enabled": True,
+                "mode": "optional",
+            }
+            payloads["muse.json"] = (
+                json.dumps(
+                    {"schema_version": 1, "mcp_servers": {"local_memory_bridge": entry}},
+                    ensure_ascii=False,
+                    indent=2,
+                )
+                + "\n"
+            )
         else:
             payloads[client + ".json"] = (
                 json.dumps({"mcpServers": {"local_memory_bridge": server}}, ensure_ascii=False, indent=2)
@@ -54,7 +81,7 @@ def generate_configs(output, vault, project):
         with (output / name).open("x", encoding="utf8") as stream:
             stream.write(value)
     return {
-        "clients": ["codex", "claude", "antigravity"],
+        "clients": list(clients),
         "configuration_written": False,
         "snippets_generated": True,
     }

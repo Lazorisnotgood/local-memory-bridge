@@ -1,0 +1,9 @@
+{
+  "wheel": "local_memory_bridge-0.1.0-py3-none-any.whl",
+  "sourceFilesMatch": true,
+  "importedFromWheel": true,
+  "museConfigAndSchema": true,
+  "gatewayAsgiSmoke": true,
+  "runtimeDependenciesReused": true,
+  "realMuseVerified": false
+}

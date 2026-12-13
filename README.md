@@ -1,6 +1,8 @@
 # Local Memory Bridge
 
-Independent local memory for Codex, Claude Code and Google Antigravity. Windows is the supported production platform. Each MCP stdio process shares one encrypted vault and a fixed project scope. No model API key, embedding service, network listener or background service is required.
+Independent local memory for Codex, Claude Code, Google Antigravity and Muse Code. Windows is the supported production platform. Each MCP stdio process shares one encrypted vault and a fixed project scope. No model API key, embedding service, network listener or background service is required for local MCP use.
+
+Muse Code support is opt-in with `config --client muse`. The optional Muse application gateway uses bearer authentication and an explicit record/revision allowlist; it binds only to loopback and shares nothing by default. See [Muse setup, selected sharing and external verification requirements](docs/muse-integration.md). Returned text can reach Meta; the encrypted vault stays local. Native Muse and cloud connector activation have not been verified.
 
 This is a local prerelease. Three-process protocol tests are separate from confirming a tool call in each installed application. See `docs/implementation-progress.md` for exact evidence and connection status.
 

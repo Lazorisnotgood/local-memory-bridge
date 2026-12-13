@@ -21,7 +21,7 @@ def clients(test):
     async def wrapped(self):
         async with AsyncExitStack() as stack:
             self.sessions = []
-            for name in ("codex", "claude", "antigravity"):
+            for name in ("codex", "claude", "antigravity", "muse"):
                 params = StdioServerParameters(
                     command=sys.executable,
                     args=[str(Path(__file__).with_name("mcp_fixture.py")), str(self.root), name],
@@ -49,13 +49,13 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
         return data(await self.sessions[who].call_tool(name, args))
 
     @clients
-    async def test_three_process_save_search_handoff_and_stale_conflict(self):
+    async def test_four_process_save_search_handoff_and_stale_conflict(self):
         saved = await self.call(0, "memory_save", content="Shared synthetic Arabic مرحبا", kind="note")
-        for who in (1, 2):
+        for who in (1, 2, 3):
             found = await self.call(who, "memory_search", query="Shared")
             self.assertEqual(found["records"][0]["id"], saved["id"])
         handoff = await self.call(
-            1,
+            3,
             "handoff_write",
             summary="Next step fixture",
             next_steps=["Run synthetic tests"],

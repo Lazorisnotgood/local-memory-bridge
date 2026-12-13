@@ -142,8 +142,19 @@ def main(argv=None):
         "config", help="Generate client snippets without editing application settings"
     )
     command.add_argument("--output", required=True, type=Path)
+    command.add_argument("--client", choices=("codex", "claude", "antigravity", "muse"), action="append")
     command = commands.add_parser("serve", help="Run the fixed-project MCP stdio server")
-    command.add_argument("--client", choices=("codex", "claude", "antigravity"), required=True)
+    command.add_argument("--client", choices=("codex", "claude", "antigravity", "muse"), required=True)
+    command = commands.add_parser("gateway-schema", help="Write the Muse connector OpenAPI contract")
+    command.add_argument("--output", required=True, type=Path)
+    command.add_argument("--public-origin")
+    command = commands.add_parser(
+        "gateway-serve", help="Run the optional selected-sharing gateway on loopback"
+    )
+    command.add_argument("--policy", required=True, type=Path)
+    command.add_argument("--token-env", default="LMB_GATEWAY_TOKEN")
+    command.add_argument("--public-origin")
+    command.add_argument("--port", type=int, default=8787)
     args = parser.parse_args(argv)
     code = 0
     try:
@@ -152,7 +163,45 @@ def main(argv=None):
         elif args.command == "config":
             from .config import generate_configs
 
-            result = generate_configs(args.output, args.vault, args.project)
+            result = generate_configs(args.output, args.vault, args.project, clients=args.client)
+        elif args.command in {"gateway-schema", "gateway-serve"}:
+            try:
+                from .gateway import openapi_schema, read_gateway_policy, validate_gateway, build_gateway
+            except ImportError:
+                raise VaultError("install_gateway_extra") from None
+            if args.command == "gateway-schema":
+                schema = openapi_schema(args.public_origin)
+                with args.output.open("x", encoding="utf8") as stream:
+                    stream.write(json.dumps(schema, ensure_ascii=False, indent=2) + "\n")
+                result = {"schema_written": True}
+            else:
+                policy = read_gateway_policy(args.policy)
+                token = os.environ.get(args.token_env, "")
+                policy, origin = validate_gateway(policy, token, args.public_origin)
+                if not 1 <= args.port <= 65535:
+                    raise VaultError("invalid_gateway_port")
+                if not (args.vault / "memory.db").is_file():
+                    raise VaultError("gateway_requires_existing_vault")
+                try:
+                    import uvicorn
+                except ImportError:
+                    raise VaultError("install_gateway_extra") from None
+                from .keys import load_key
+                from .store import Vault
+
+                key = load_key(args.vault, create=False)
+                with Vault(args.vault, key) as vault:
+                    app = build_gateway(vault, policy, token, public_origin=origin)
+                    uvicorn.run(
+                        app,
+                        host="127.0.0.1",
+                        port=args.port,
+                        access_log=False,
+                        log_level="critical",
+                        proxy_headers=False,
+                        server_header=False,
+                    )
+                return 0
         elif args.command == "restore":
             from .admin import restore_portable
 

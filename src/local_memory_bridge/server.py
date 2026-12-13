@@ -60,7 +60,7 @@ def _bounded(records):
 
 def build_server(vault, project, client):
     vault.scope(project)  # Validate configuration at startup, not from tool input.
-    if client not in {"codex", "claude", "antigravity", "test"}:
+    if client not in {"codex", "claude", "antigravity", "muse", "test"}:
         raise VaultError("invalid_client")
     server = FastMCP(
         "Local Memory Bridge",

@@ -10,6 +10,7 @@ import uuid
 
 from .errors import VaultError
 from .keys import _dpapi, restrict_directory
+from .config import selected_clients
 
 NAME = "local_memory_bridge"
 
@@ -24,23 +25,35 @@ def _read(path):
     return path.read_bytes()
 
 
-def prepare_connections(snippets, home):
+def prepare_connections(snippets, home, *, clients=None, xdg_config_home=None):
     snippets, home = Path(snippets), Path(home)
+    clients = selected_clients(clients)
+    config_home = Path(xdg_config_home or os.environ.get("XDG_CONFIG_HOME") or home / ".config")
+    if "muse" in clients and not config_home.is_absolute():
+        raise VaultError("invalid_muse_config_home")
     targets = {
         "codex": home / ".codex/config.toml",
         "claude": home / ".claude.json",
         "antigravity": home / ".gemini/config/mcp_config.json",
+        "muse": config_home / "muse/settings.json",
     }
     plans = []
     try:
-        for client, path in targets.items():
+        for client in clients:
+            path = targets[client]
             old = _read(path)
             text = (old or b"").decode("utf-8-sig")
             is_toml = client == "codex"
             snippet = (snippets / (client + (".toml" if is_toml else ".json"))).read_text(encoding="utf8")
             original = (tomllib.loads(text) if is_toml else json.loads(text)) if text.strip() else {}
             addition = tomllib.loads(snippet) if is_toml else json.loads(snippet)
-            key = "mcp_servers" if is_toml else "mcpServers"
+            if not isinstance(original, dict):
+                raise VaultError("invalid_client_configuration")
+            if client == "muse":
+                if original.get("schema_version", 1) != 1:
+                    raise VaultError("unsupported_muse_configuration")
+                original.setdefault("schema_version", 1)
+            key = "mcp_servers" if client in {"codex", "muse"} else "mcpServers"
             existing = original.get(key, {})
             if not isinstance(existing, dict):
                 raise VaultError("invalid_mcp_configuration")
