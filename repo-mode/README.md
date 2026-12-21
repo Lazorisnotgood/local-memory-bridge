@@ -51,6 +51,23 @@ python3 lmb_repo.py --project-dir /path/to/project list
 On Windows, replace `python3` with `py -3`. `--project-dir` defaults to
 the current folder, so inside a project you can drop it.
 
+If two current records supersede the same record with different outcomes,
+`brief` labels both `CONFLICTING SUCCESSORS` and excludes them from active
+instructions and derived non-goals. Identical outcomes do not conflict;
+IDs, dates and clients are ignored when comparing outcomes. Conflict entries
+and superseded history are ordered by ID.
+
+Resolve a conflict by adding a record that supersedes both successors:
+
+```bash
+python3 lmb_repo.py add --kind decision --title "Use files after review" \
+  --supersedes "dec:20260101-aaaaaa, dec:20260101-bbbbbb"
+```
+
+Use the actual IDs from your file. The `supersedes` metadata field accepts
+the same comma-separated format; a single ID still works. `add` validates
+every target before writing.
+
 Then commit `.lmb/memory.md` (and `AGENTS.md`) with your code change —
 that commit is what carries the memory to the next tool.
 
@@ -67,10 +84,11 @@ python3 lmb_repo.py --project-dir example search "session cache"
 python3 -m unittest discover -s tests -v
 ```
 
-11 tests: init/overwrite refusal, add/parse roundtrip, append-only byte
+Tests cover init/overwrite refusal, add/parse roundtrip, append-only byte
 stability, revisit-when enforcement, secret tripwire, active/superseded/
 rejected partition, superseded labelling + superseder co-return,
-cache~caching relaxed fallback, Arabic folding, brief sections.
+cache~caching relaxed fallback, Arabic folding, brief sections, conflicting
+successors in both merge orders, duplicate outcomes and explicit resolution.
 
 ## Warning
 

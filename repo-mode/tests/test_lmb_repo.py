@@ -129,6 +129,60 @@ class RepoMemoryTest(unittest.TestCase):
         self.assertEqual(len(out2["results"]), 1)
 
     # -- brief ----------------------------------------------------------------
+    def test_conflicting_successors_merge_orders_and_resolution(self):
+        a, b = "dec:20260101-aaaaaa", "dec:20260101-bbbbbb"
+        base = "## [note:20260101-000000] Initial choice\n- kind: note\n\nUse local storage.\n"
+        left = (f"## [{a}] Storage choice\n- kind: decision\n"
+                "- supersedes: note:20260101-000000\n- non-goals: remote services\n\nUse files.\n")
+        right = (f"## [{b}] Storage choice\n- kind: decision\n"
+                 "- supersedes: note:20260101-000000\n- non-goals: local files\n\nUse a service.\n")
+        briefs = []
+        for branches in ((left, right), (right, left)):
+            with self.subTest(branches=branches):
+                self.mem.path.write_text(base + "\n".join(branches), encoding="utf-8")
+                brief = self.mem.brief()
+                briefs.append(brief)
+                for rid in (a, b):
+                    self.assertIn(f"- [{rid}] CONFLICTING SUCCESSORS:", brief)
+                self.assertIn("## Active decisions\n- (none yet)", brief)
+                self.assertNotIn("## Non-goals", brief)
+                self.assertIn(f"superseded by [{a}], [{b}]", brief)
+                hits = self.mem.search("storage")["results"]
+                initial = next(x for x in hits if x["record"].id == "note:20260101-000000")
+                self.assertEqual(initial["superseded_by"], f"{a}, {b}")
+                self.assertTrue({a, b}.issubset({x["record"].id for x in hits}))
+                resolved = self.mem.add_record(
+                    kind="decision", title="Use files after review",
+                    supersedes=f"{a}, {b}")
+                self.assertEqual(self.mem.load()[-1].supersedes,
+                                 f"{a}, {b}")
+                for word, rid in (("files", a), ("service", b)):
+                    hits = self.mem.search(word)["results"]
+                    stale = next(x for x in hits if x["record"].id == rid)
+                    self.assertEqual(stale["superseded_by"], resolved.id)
+                    self.assertIn(resolved.id, {x["record"].id for x in hits})
+                clean = self.mem.brief()
+                self.assertNotIn("CONFLICTING SUCCESSORS", clean)
+                self.assertIn(f"- [{resolved.id}] Use files after review", clean)
+                for rid in (a, b):
+                    self.assertIn(f"- [{rid}] Storage choice -> superseded by [{resolved.id}]", clean)
+        self.assertEqual(*briefs)
+
+    def test_duplicate_successors_are_not_conflicts(self):
+        old = self.mem.add_record(kind="note", title="Initial choice")
+        for client in ("alpha", "beta"):
+            self.mem.add_record(kind="decision", title="Use files", body="Same outcome.",
+                                client=client, supersedes=old.id)
+        self.assertNotIn("CONFLICTING SUCCESSORS", self.mem.brief())
+
+    def test_multi_target_validates_every_id(self):
+        old = self.mem.add_record(kind="note", title="Initial choice")
+        before = self.mem.path.read_bytes()
+        for targets in (f"{old.id}, missing", f"missing, {old.id}", f"{old.id},"):
+            with self.subTest(targets=targets), self.assertRaises(ValueError):
+                self.mem.add_record(kind="decision", title="Resolve", supersedes=targets)
+        self.assertEqual(self.mem.path.read_bytes(), before)
+
     def test_brief_sections(self):
         old, dec = self.seed_redis_story()
         self.mem.add_record(kind="rejected", title="Rejected: SMS reminders",

@@ -208,15 +208,30 @@ class MemoryFile:
 
     # -- derived status ------------------------------------------------------
     @staticmethod
+    def supersedes_targets(value: str | None) -> list[str]:
+        return [target.strip() for target in value.split(",")] if value else []
+
+    @staticmethod
+    def successor_edges(records: list[Record]) -> dict[str, list[str]]:
+        """Retain every successor, ordered by ID for reproducible briefs."""
+        edges: dict[str, set[str]] = {}
+        for r in records:
+            for target in MemoryFile.supersedes_targets(r.supersedes):
+                if target.strip():
+                    edges.setdefault(target.strip(), set()).add(r.id)
+        return {target: sorted(ids) for target, ids in edges.items()}
+
+    @staticmethod
     def superseded_by(records: list[Record]) -> dict[str, str]:
         """old id -> id of the record that supersedes it."""
-        return {r.supersedes: r.id for r in records if r.supersedes}
+        return {target: ", ".join(ids)
+                for target, ids in MemoryFile.successor_edges(records).items()}
 
     @classmethod
     def partition(cls, records: list[Record]):
         """(active, superseded, rejected). Rejected records that were later
         superseded count as superseded, not rejected."""
-        sup = cls.superseded_by(records)
+        sup = cls.successor_edges(records)
         active, superseded, rejected = [], [], []
         for r in records:
             if r.id in sup:
@@ -249,8 +264,10 @@ class MemoryFile:
             raise ValueError("title is required")
         records = self.load()
         known_ids = {r.id for r in records}
-        if supersedes and supersedes not in known_ids:
-            raise ValueError(f"supersedes target {supersedes!r} not found in memory file")
+        if supersedes:
+            for target in self.supersedes_targets(supersedes):
+                if target.strip() not in known_ids:
+                    raise ValueError(f"supersedes target {target.strip()!r} not found in memory file")
         if kind == "decision" and rejected and not revisit_when:
             raise ValueError(
                 "a decision that rejects an option needs --revisit-when "
@@ -294,7 +311,8 @@ class MemoryFile:
         their superseding record is always co-returned, so a stale
         suggestion can never surface without the decision that replaced it."""
         records = self.load()
-        sup = self.superseded_by(records)
+        edges = self.successor_edges(records)
+        sup = {target: ", ".join(ids) for target, ids in edges.items()}
         by_id = {r.id: r for r in records}
         q_terms = tokens(query)
         if not q_terms:
@@ -325,10 +343,10 @@ class MemoryFile:
         seen = {x["record"].id for x in results}
         extra = []
         for x in results:
-            newer = x["superseded_by"]
-            if newer and newer not in seen and newer in by_id:
-                extra.append(annotate(by_id[newer], 0))
-                seen.add(newer)
+            for newer in edges.get(x["record"].id, []):
+                if newer not in seen and newer in by_id:
+                    extra.append(annotate(by_id[newer], 0))
+                    seen.add(newer)
         results = (results + extra)[:limit]
         # Active records rank above superseded ones.
         results.sort(key=lambda x: x["superseded_by"] is not None)
@@ -337,11 +355,30 @@ class MemoryFile:
     def brief(self, max_notes: int = 5) -> str:
         """Compact session-start brief: what a fresh AI tool must know."""
         records = self.load()
-        sup = self.superseded_by(records)
+        sup = self.successor_edges(records)
         active, superseded, rejected = self.partition(records)
+        current = {r.id: r for r in active + rejected}
+        conflicts: dict[str, set[str]] = {}
+        for target, ids in sup.items():
+            successors = [current[rid] for rid in ids if rid in current]
+            outcomes = {(r.kind, r.title, r.body, tuple(sorted(r.meta.items())))
+                        for r in successors}
+            if len(outcomes) > 1:
+                for r in successors:
+                    conflicts.setdefault(r.id, set()).add(target)
+        active = [r for r in active if r.id not in conflicts]
+        rejected = [r for r in rejected if r.id not in conflicts]
         out = [f"# Project brief — {self.project_name()}",
                f"From .lmb/memory.md ({len(records)} records). "
                "Follow active decisions; do not revive rejected ideas.", ""]
+
+        if conflicts:
+            out.append("## Conflicting successors (resolve before following)")
+            for rid in sorted(conflicts):
+                targets = ", ".join(f"[{target}]" for target in sorted(conflicts[rid]))
+                out.append(f"- [{rid}] CONFLICTING SUCCESSORS: {current[rid].title} "
+                           f"(supersedes {targets})")
+            out.append("")
 
         decisions = [r for r in active if r.kind == "decision"]
         out.append("## Active decisions")
@@ -394,8 +431,9 @@ class MemoryFile:
 
         if superseded:
             out.append("## Superseded (history — do not follow)")
-            for r in superseded:
-                out.append(f"- [{r.id}] {r.title} -> superseded by [{sup[r.id]}]")
+            for r in sorted(superseded, key=lambda r: r.id):
+                successors = ", ".join(f"[{rid}]" for rid in sup[r.id])
+                out.append(f"- [{r.id}] {r.title} -> superseded by {successors}")
             out.append("")
         return "\n".join(out).rstrip() + "\n"
 
@@ -430,7 +468,8 @@ def main(argv: list[str] | None = None) -> int:
     pa.add_argument("--body", default="", help="record body ('-' reads stdin)")
     pa.add_argument("--client", default="unknown",
                     help="who is writing: claude, codex, antigravity, human, ...")
-    pa.add_argument("--supersedes", metavar="ID")
+    pa.add_argument("--supersedes", metavar="ID[,ID...]",
+                    help="existing record ID(s), separated by commas")
     pa.add_argument("--rejected", help="option(s) this decision rejects")
     pa.add_argument("--revisit-when", help="condition to revisit a rejection")
     pa.add_argument("--non-goals")
