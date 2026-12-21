@@ -1,0 +1,156 @@
+"""Tests for the repo-native memory prototype. Run from the parent folder:
+
+    python3 -m unittest discover -s tests -v
+"""
+
+import sys
+import tempfile
+import unittest
+from datetime import date
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from lmb_repo import MemoryFile  # noqa: E402
+
+
+class RepoMemoryTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.mem = MemoryFile(self.tmp.name)
+        self.mem.init(project_name="clinic-booking")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def seed_redis_story(self):
+        """The exact scenario that broke the vault format: an old Redis
+        suggestion, later replaced by a SQLite decision rejecting Redis."""
+        old = self.mem.add_record(
+            kind="note", client="claude", on=date(2026, 12, 18),
+            title="Use Redis for the session cache",
+            body="Redis would handle session cache lookups fast.")
+        dec = self.mem.add_record(
+            kind="decision", client="codex", on=date(2026, 12, 20),
+            title="Session caching: SQLite chosen, Redis rejected",
+            body="Single-node deployment; caching stays in SQLite.",
+            supersedes=old.id, rejected="Redis",
+            revisit_when="session volume outgrows single-node SQLite",
+            non_goals="no new infrastructure services",
+            options=["Redis — extra service to deploy/monitor/back up/secure",
+                     "SQLite — single-node ceiling, zero new infra"])
+        return old, dec
+
+    # -- init / add / parse ------------------------------------------------
+    def test_init_refuses_overwrite(self):
+        with self.assertRaises(FileExistsError):
+            self.mem.init()
+
+    def test_add_parse_roundtrip_with_meta(self):
+        old, dec = self.seed_redis_story()
+        records = self.mem.load()
+        self.assertEqual([r.id for r in records], [old.id, dec.id])
+        loaded = records[1]
+        self.assertEqual(loaded.kind, "decision")
+        self.assertEqual(loaded.client, "codex")
+        self.assertEqual(loaded.supersedes, old.id)
+        self.assertEqual(loaded.meta["rejected"], "Redis")
+        self.assertEqual(loaded.meta["revisit-when"],
+                         "session volume outgrows single-node SQLite")
+        self.assertIn("Options considered:", loaded.body)
+
+    def test_append_only_existing_bytes_unchanged(self):
+        self.seed_redis_story()
+        before = self.mem.path.read_bytes()
+        self.mem.add_record(kind="note", title="Later note", body="x")
+        after = self.mem.path.read_bytes()
+        self.assertTrue(after.startswith(before))
+
+    def test_decision_rejecting_needs_revisit_when(self):
+        with self.assertRaises(ValueError):
+            self.mem.add_record(kind="decision", title="Drop X",
+                                rejected="X")
+
+    def test_supersedes_unknown_id_rejected(self):
+        with self.assertRaises(ValueError):
+            self.mem.add_record(kind="note", title="t",
+                                supersedes="note:20260101-000000")
+
+    def test_secret_tripwire(self):
+        with self.assertRaises(ValueError):
+            self.mem.add_record(kind="note", title="config",
+                                body="api_key = abcdef123456")
+        rec = self.mem.add_record(kind="note", title="config",
+                                  body="api_key = abcdef123456", force=True)
+        self.assertTrue(rec.id.startswith("note:"))
+
+    # -- partition: active / superseded / rejected --------------------------
+    def test_partition_and_rejected(self):
+        old, dec = self.seed_redis_story()
+        rej = self.mem.add_record(
+            kind="rejected", client="claude",
+            title="Rejected: native mobile app for v1",
+            body="Web-first; patients book from phones via browser.",
+            revisit_when="repeat-booking rate justifies an app")
+        active, superseded, rejected = self.mem.partition(self.mem.load())
+        self.assertEqual([r.id for r in active], [dec.id])
+        self.assertEqual([r.id for r in superseded], [old.id])
+        self.assertEqual([r.id for r in rejected], [rej.id])
+
+    # -- search --------------------------------------------------------------
+    def test_search_superseded_labelled_and_superseder_co_returned(self):
+        old, dec = self.seed_redis_story()
+        out = self.mem.search("session cache")
+        ids = [x["record"].id for x in out["results"]]
+        # The stale suggestion may surface, but never alone and never
+        # unlabelled: the decision is co-returned and ranks first.
+        self.assertIn(old.id, ids)
+        self.assertIn(dec.id, ids)
+        self.assertEqual(ids[0], dec.id)
+        old_hit = next(x for x in out["results"] if x["record"].id == old.id)
+        self.assertEqual(old_hit["superseded_by"], dec.id)
+
+    def test_search_relaxed_cache_caching(self):
+        self.mem.add_record(kind="note", title="Caching strategy",
+                            body="We rely on caching at the edge.")
+        out = self.mem.search("cache")
+        self.assertEqual(out["mode"], "relaxed")
+        self.assertEqual(len(out["results"]), 1)
+
+    def test_search_arabic_folding(self):
+        self.mem.add_record(
+            kind="note", client="claude",
+            title="حجز العيادة",
+            body="المدرسة القريبة من العيادة هي نقطة التجمع، والحجز بالتليفون.")
+        # Query with ه instead of ة and ا instead of أ-style spellings.
+        out = self.mem.search("المدرسه")
+        self.assertEqual(out["mode"], "strict")
+        self.assertEqual(len(out["results"]), 1)
+        out2 = self.mem.search("العياده الحجز")
+        self.assertEqual(len(out2["results"]), 1)
+
+    # -- brief ----------------------------------------------------------------
+    def test_brief_sections(self):
+        old, dec = self.seed_redis_story()
+        self.mem.add_record(kind="rejected", title="Rejected: SMS reminders",
+                            body="WhatsApp reminders are cheaper and read more.",
+                            revisit_when="WhatsApp delivery rate drops")
+        self.mem.add_record(kind="handoff", client="claude",
+                            title="Handoff: booking form half done",
+                            body="Done: form UI. Next: wire Paymob webhook.")
+        brief = self.mem.brief()
+        self.assertIn("## Active decisions", brief)
+        self.assertIn(dec.id, brief)
+        self.assertIn("revisit when: session volume", brief)
+        self.assertIn("## Rejected (do not revive)", brief)
+        self.assertIn("SMS reminders", brief)
+        self.assertIn("## Non-goals", brief)
+        self.assertIn("no new infrastructure services", brief)
+        self.assertIn("## Latest handoff", brief)
+        self.assertIn("wire Paymob webhook", brief)
+        self.assertIn("## Superseded (history — do not follow)", brief)
+        self.assertIn(f"[{old.id}]", brief)
+        self.assertIn(f"superseded by [{dec.id}]", brief)
+
+
+if __name__ == "__main__":
+    unittest.main()
