@@ -46,8 +46,18 @@ SECRET_PATTERNS = [
     re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}"),
     re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
     re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}"),
+    re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]{10,}"),
     re.compile(r"(?i)\b(password|passwd|api[_-]?key|secret|token)\s*[:=]\s*\S{6,}"),
 ]
+
+
+def _clean_single_line(name: str, value: str | None) -> str | None:
+    if value is None:
+        return None
+    if "\n" in value or "\r" in value or "\x00" in value:
+        raise ValueError(f"{name} must be a single line")
+    cleaned = value.strip()
+    return cleaned or None
 
 
 # ---------------------------------------------------------------------------
@@ -108,7 +118,7 @@ def parse_records(text: str) -> list[Record]:
     for i, m in enumerate(matches):
         start = m.end()
         end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
-        chunk = text[start:end].strip("\n")
+        chunk = text[start:end].strip("\r\n")
         lines = chunk.splitlines()
         meta: dict[str, str] = {}
         idx = 0
@@ -180,24 +190,48 @@ class MemoryFile:
         self.path = self.project_dir / MEMORY_REL_PATH
 
     # -- lifecycle ---------------------------------------------------------
+    def _check_safe_path(self) -> None:
+        if self.project_dir.is_symlink():
+            raise ValueError("project directory must not be a symlink")
+        root = self.project_dir.resolve()
+        lmb_dir = self.project_dir / MEMORY_REL_PATH.parent
+        if lmb_dir.is_symlink():
+            raise ValueError(".lmb directory must not be a symlink")
+        if lmb_dir.exists():
+            if not lmb_dir.is_dir():
+                raise ValueError(".lmb must be a directory")
+            if not lmb_dir.resolve().is_relative_to(root):
+                raise ValueError(".lmb directory resolves outside project directory")
+        if self.path.is_symlink():
+            raise ValueError(".lmb/memory.md must not be a symlink")
+        if self.path.exists():
+            if not self.path.is_file():
+                raise ValueError(".lmb/memory.md must be a regular file")
+            if not self.path.resolve().is_relative_to(root):
+                raise ValueError(".lmb/memory.md resolves outside project directory")
+
     def exists(self) -> bool:
-        return self.path.is_file()
+        return self.path.is_file() and not self.path.is_symlink()
 
     def init(self, project_name: str | None = None, force: bool = False) -> Path:
+        self._check_safe_path()
         if self.exists() and not force:
             raise FileExistsError(f"{self.path} already exists (use --force to overwrite)")
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._check_safe_path()
         name = project_name or self.project_dir.resolve().name
         self.path.write_text(HEADER_TEMPLATE.format(project=name), encoding="utf-8")
         return self.path
 
     def load(self) -> list[Record]:
+        self._check_safe_path()
         if not self.exists():
             raise FileNotFoundError(
                 f"no memory file at {self.path} — run `init` first")
         return parse_records(self.path.read_text(encoding="utf-8"))
 
     def project_name(self) -> str:
+        self._check_safe_path()
         if self.exists():
             first = self.path.read_text(encoding="utf-8").splitlines()[:1]
             if first:
@@ -247,26 +281,50 @@ class MemoryFile:
         title = " ".join(title.split())
         if not title:
             raise ValueError("title is required")
-        records = self.load()
-        known_ids = {r.id for r in records}
-        if supersedes and supersedes not in known_ids:
-            raise ValueError(f"supersedes target {supersedes!r} not found in memory file")
+        client = _clean_single_line("client", client) or "unknown"
+        supersedes = _clean_single_line("supersedes", supersedes)
+        rejected = _clean_single_line("rejected", rejected)
+        revisit_when = _clean_single_line("revisit-when", revisit_when)
+        non_goals = _clean_single_line("non-goals", non_goals)
+        clean_options: list[str] | None = None
+        if options is not None:
+            clean_options = []
+            for option in options:
+                cleaned = _clean_single_line("option", option)
+                if not cleaned:
+                    raise ValueError("options must not contain empty entries")
+                clean_options.append(cleaned)
+        if "\x00" in body:
+            raise ValueError("body must not contain NUL bytes")
         if kind == "decision" and rejected and not revisit_when:
             raise ValueError(
                 "a decision that rejects an option needs --revisit-when "
                 "('do not revive' must say 'until when')")
         full_body = body.strip()
-        if options:
-            opt_lines = "\n".join(f"- {o}" for o in options)
+        if clean_options:
+            opt_lines = "\n".join(f"- {o}" for o in clean_options)
             full_body = (full_body + "\n\nOptions considered:\n" + opt_lines).strip()
+        if HEADER_RE.search(full_body):
+            raise ValueError("body must not contain a record header line")
         if not force:
-            hits = [p.pattern for p in SECRET_PATTERNS
-                    if p.search(title) or p.search(full_body)]
+            checked = [
+                title,
+                full_body,
+                client,
+                rejected or "",
+                revisit_when or "",
+                non_goals or "",
+            ]
+            hits = [p.pattern for p in SECRET_PATTERNS if any(p.search(val) for val in checked)]
             if hits:
                 raise ValueError(
                     "refusing to write: text looks like it contains a secret "
                     f"(matched {hits[0]!r}). This file is plaintext in git. "
                     "Remove the secret, or pass --force if it is a false alarm.")
+        records = self.load()
+        known_ids = {r.id for r in records}
+        if supersedes and supersedes not in known_ids:
+            raise ValueError(f"supersedes target {supersedes!r} not found in memory file")
         day = on or date.today()
         while True:
             rid = f"{KIND_PREFIX[kind]}:{day:%Y%m%d}-{uuid.uuid4().hex[:6]}"
@@ -283,8 +341,11 @@ class MemoryFile:
                      client=client, supersedes=supersedes, meta=meta, body=full_body)
         # Append-only: existing bytes are never rewritten, which keeps git
         # diffs small and merge conflicts rare and trivial to resolve.
+        self._check_safe_path()
+        raw_existing = self.path.read_text(encoding="utf-8")
+        prefix = "\n" if not raw_existing or raw_existing.endswith("\n") else "\n\n"
         with self.path.open("a", encoding="utf-8") as fh:
-            fh.write("\n" + render_record(rec))
+            fh.write(prefix + render_record(rec))
         return rec
 
     # -- reading -------------------------------------------------------------

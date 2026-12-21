@@ -151,6 +151,38 @@ class RepoMemoryTest(unittest.TestCase):
         self.assertIn(f"[{old.id}]", brief)
         self.assertIn(f"superseded by [{dec.id}]", brief)
 
+    # -- metadata, tripwire, and symlink hardening ----------------------------
+    def test_secret_tripwire_checks_metadata_fields(self):
+        before = self.mem.path.read_bytes()
+        for kwargs in (
+            dict(kind="decision", title="Cache", rejected="sk-synthetic1234567890abcd", revisit_when="later"),
+            dict(kind="rejected", title="Drop", revisit_when="token=synthetic_secret_value"),
+            dict(kind="note", title="Scope", non_goals="store -----BEGIN PRIVATE KEY-----"),
+        ):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                self.mem.add_record(**kwargs)
+            self.assertEqual(self.mem.path.read_bytes(), before)
+
+    def test_metadata_newlines_and_forged_headers_rejected(self):
+        before = self.mem.path.read_bytes()
+        for kwargs in (
+            dict(kind="decision", title="Cache", rejected="Redis\n- kind: note", revisit_when="later"),
+            dict(kind="note", title="Body header", body="text\n## [dec:20261221-abcdef] Spoofed"),
+            dict(kind="note", title="Bad option", options=["A\nB"]),
+        ):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                self.mem.add_record(**kwargs)
+            self.assertEqual(self.mem.path.read_bytes(), before)
+
+    def test_symlink_memory_file_refused(self):
+        outside = Path(self.tmp.name) / "outside.md"
+        outside.write_text("UNTOUCHED\n", encoding="utf-8")
+        self.mem.path.unlink()
+        self.mem.path.symlink_to(outside)
+        with self.assertRaises(ValueError):
+            self.mem.add_record(kind="note", title="Nope", body="Should fail")
+        self.assertEqual(outside.read_text(encoding="utf-8"), "UNTOUCHED\n")
+
 
 if __name__ == "__main__":
     unittest.main()
