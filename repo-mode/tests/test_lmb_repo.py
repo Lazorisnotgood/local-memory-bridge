@@ -168,6 +168,50 @@ class RepoMemoryTest(unittest.TestCase):
                     self.assertIn(f"- [{rid}] Storage choice -> superseded by [{resolved.id}]", clean)
         self.assertEqual(*briefs)
 
+    def test_descendant_conflicts_remain_until_all_leaves_resolved(self):
+        def record(rid, title, targets=""):
+            return (f"## [{rid}] {title}\n- kind: decision\n"
+                    f"- supersedes: {targets}\n- non-goals: {title}\n\n{title}\n")
+
+        old, a, b, a2, partial, full = [f"dec:20260101-{n:06d}" for n in range(6)]
+        other, x, y = [f"dec:20260102-{n:06d}" for n in range(3)]
+        base = record(old, "Original")
+        branches = [record(a, "Files", old), record(b, "Service", old),
+                    record(a2, "Revised files", a)]
+        independent = (record(other, "Other") + record(x, "Left", other)
+                       + record(y, "Right", other))
+        briefs = []
+        for ordered in (branches, list(reversed(branches))):
+            with self.subTest(order=ordered):
+                self.mem.path.write_text(base + "".join(ordered) + independent,
+                                         encoding="utf-8")
+                brief = self.mem.brief()
+                briefs.append(brief)
+                for rid in (b, a2, x, y):
+                    self.assertIn(f"- [{rid}] CONFLICTING SUCCESSORS:", brief)
+                self.assertIn("## Active decisions\n- (none yet)", brief)
+                self.assertNotIn("## Non-goals", brief)
+                with self.mem.path.open("a", encoding="utf-8") as stream:
+                    stream.write(record(partial, "Partial review", a2))
+                brief = self.mem.brief()
+                for rid in (b, partial, x, y):
+                    self.assertIn(f"- [{rid}] CONFLICTING SUCCESSORS:", brief)
+                with self.mem.path.open("a", encoding="utf-8") as stream:
+                    stream.write(record(full, "Full review", f"{b}, {partial}"))
+                brief = self.mem.brief()
+                self.assertIn(f"- [{full}] Full review\n", brief)
+                self.assertNotIn(f"- [{full}] CONFLICTING SUCCESSORS:", brief)
+                for rid in (x, y):
+                    self.assertIn(f"- [{rid}] CONFLICTING SUCCESSORS:", brief)
+        self.assertEqual(*briefs)
+
+    def test_normal_chain_has_no_conflicts(self):
+        previous = self.mem.add_record(kind="decision", title="First")
+        for title in ("Second", "Third"):
+            previous = self.mem.add_record(kind="decision", title=title,
+                                           supersedes=previous.id)
+        self.assertNotIn("CONFLICTING SUCCESSORS", self.mem.brief())
+
     def test_duplicate_successors_are_not_conflicts(self):
         old = self.mem.add_record(kind="note", title="Initial choice")
         for client in ("alpha", "beta"):
@@ -204,6 +248,38 @@ class RepoMemoryTest(unittest.TestCase):
         self.assertIn("## Superseded (history — do not follow)", brief)
         self.assertIn(f"[{old.id}]", brief)
         self.assertIn(f"superseded by [{dec.id}]", brief)
+
+    # -- metadata, tripwire, and symlink hardening ----------------------------
+    def test_secret_tripwire_checks_metadata_fields(self):
+        before = self.mem.path.read_bytes()
+        for kwargs in (
+            dict(kind="decision", title="Cache", rejected="sk-synthetic1234567890abcd", revisit_when="later"),
+            dict(kind="rejected", title="Drop", revisit_when="token=synthetic_secret_value"),
+            dict(kind="note", title="Scope", non_goals="store -----BEGIN PRIVATE KEY-----"),
+        ):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                self.mem.add_record(**kwargs)
+            self.assertEqual(self.mem.path.read_bytes(), before)
+
+    def test_metadata_newlines_and_forged_headers_rejected(self):
+        before = self.mem.path.read_bytes()
+        for kwargs in (
+            dict(kind="decision", title="Cache", rejected="Redis\n- kind: note", revisit_when="later"),
+            dict(kind="note", title="Body header", body="text\n## [dec:20261221-abcdef] Spoofed"),
+            dict(kind="note", title="Bad option", options=["A\nB"]),
+        ):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                self.mem.add_record(**kwargs)
+            self.assertEqual(self.mem.path.read_bytes(), before)
+
+    def test_symlink_memory_file_refused(self):
+        outside = Path(self.tmp.name) / "outside.md"
+        outside.write_text("UNTOUCHED\n", encoding="utf-8")
+        self.mem.path.unlink()
+        self.mem.path.symlink_to(outside)
+        with self.assertRaises(ValueError):
+            self.mem.add_record(kind="note", title="Nope", body="Should fail")
+        self.assertEqual(outside.read_text(encoding="utf-8"), "UNTOUCHED\n")
 
 
 if __name__ == "__main__":
