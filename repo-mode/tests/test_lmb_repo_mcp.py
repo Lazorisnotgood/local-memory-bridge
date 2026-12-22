@@ -318,6 +318,59 @@ class RepoModeMcpTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertNotEqual(proc.returncode, 0)
 
+    async def test_mcp_multi_supersedes_resolves_conflicting_successors(self):
+        async def scenario(session):
+            async def save(**changes):
+                return _tool_payload(await session.call_tool("repo_memory_save", _sample_decision(**changes)))
+
+            base = await save(title="Original storage choice")
+            left = await save(title="First branch", supersedes=base["id"])
+            right = await save(title="Second branch", supersedes=base["id"])
+            a, b = left["id"], right["id"]
+            before = _tool_payload(await session.call_tool("repo_memory_brief", {}))
+            for rid in (a, b):
+                self.assertIn(f"[{rid}] CONFLICTING SUCCESSORS:", before["brief"])
+
+            original = self.mem.path.read_bytes()
+            for invalid, error in (
+                (f"{a}, dec:20260101-ffffff", "supersedes_not_found"),
+                (f"{a},", "invalid_supersedes"),
+                (f",{b}", "invalid_supersedes"),
+                (f"{a}, , {b}", "invalid_supersedes"),
+                (f"{a},\n{b}", "invalid_supersedes"),
+                (f"{a}\t, {b}", "invalid_supersedes"),
+                (f"{a}, {'x' * 65}", "invalid_supersedes"),
+            ):
+                result = await save(supersedes=invalid)
+                self.assertEqual(result.get("error"), error, repr(invalid))
+                self.assertEqual(self.mem.path.read_bytes(), original)
+
+            resolved = await save(title="Reviewed both branches", supersedes=f"  {b} ,  {a} , {b}  ")
+            self.assertEqual(resolved["supersedes"], f"{b}, {a}")
+            self.assertTrue(self.mem.path.read_bytes().startswith(original))
+            self.assertEqual(self.mem.load()[-1].supersedes, f"{b}, {a}")
+            after = _tool_payload(await session.call_tool("repo_memory_brief", {}))
+            self.assertNotIn("CONFLICTING SUCCESSORS", after["brief"])
+            self.assertEqual(after["counts"], {"active": 1, "rejected": 0, "superseded": 3})
+            self.assertIn(f"[{resolved['id']}] Reviewed both branches", after["brief"])
+            self.assertEqual(after["brief"], self.mem.brief())
+
+        await self._run_client(self.project, "codex", scenario)
+
+    async def test_mcp_multi_supersedes_length_limit_is_per_id(self):
+        notes = [
+            self.mem.add_record(kind="note", client="codex", title=f"Draft {i}", body=f"Body {i}.")
+            for i in range(4)
+        ]
+        ids = [note.id for note in notes]
+        self.assertGreater(len(",".join(ids)), 64)
+
+        async def scenario(session):
+            result = await session.call_tool("repo_memory_save", _sample_decision(supersedes=",".join(ids)))
+            self.assertEqual(_tool_payload(result)["supersedes"], ", ".join(ids))
+
+        await self._run_client(self.project, "codex", scenario)
+
 
 if __name__ == "__main__":
     unittest.main()
