@@ -108,7 +108,7 @@ Example MCP client config (synthetic path; use `--client codex` or `--client ant
 Tools exposed (fixed to the startup `--project-dir`, no caller-chosen paths):
 
 - `repo_memory_brief` — read-only session-start brief rendering Active decisions, Rejected (do not revive), Non-goals, Latest handoff, Recent notes, and Superseded sections via `MemoryFile.brief()`.
-- `repo_memory_save` — appends a record to `.lmb/memory.md` via `MemoryFile.add_record()`. For `kind="decision"`, requires the merged-format fields (`options`, `rejected`, `non_goals`, `revisit_when`); for `kind="rejected"`, requires `revisit_when`. Enforces the secret tripwire with no `--force` bypass.
+- `repo_memory_save` — appends a record to `.lmb/memory.md` via `MemoryFile.add_record()`. For `kind="decision"`, requires the merged-format fields (`options`, `rejected`, `non_goals`, `revisit_when`); for `kind="rejected"`, requires `revisit_when`. `supersedes` accepts one existing record ID or comma-separated IDs (matching the CLI `--supersedes` format, validating every target before writing) to resolve conflicting successors. Enforces the secret tripwire with no `--force` bypass.
 
 MCP limitations:
 
@@ -136,7 +136,8 @@ merged-format & revisit-when enforcement, secret tripwire (including metadata),
 metadata/header injection and symlink refusal, active/superseded/rejected
 partition, superseded labelling + superseder co-return, cache~caching relaxed
 fallback, Arabic folding, brief sections, example fixture compatibility, and
-live stdio MCP protocol roundtrips. Conflict tests cover both file orders,
+live stdio MCP protocol roundtrips (including multi-ID `supersedes` conflict
+resolution and atomic validation). Conflict tests cover both file orders,
 partial and full resolution, independent groups, identical direct outcomes,
 and ordinary replacement chains.
 

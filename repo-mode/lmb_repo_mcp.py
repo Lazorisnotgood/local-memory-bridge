@@ -81,6 +81,19 @@ def _validate_options(options: object, *, required: bool) -> list[str] | None:
     ]
 
 
+def _validate_supersedes(supersedes: object) -> str | None:
+    if supersedes is None:
+        return None
+    if not isinstance(supersedes, str):
+        raise RepoMemoryError("invalid_supersedes", "supersedes must be a comma-separated string of ids.")
+    # Check each raw component before trimming so tabs and newlines cannot disappear.
+    cleaned = (
+        _validate_single_line(part, code="invalid_supersedes", label="supersedes id", max_len=64)
+        for part in supersedes.split(",")
+    )
+    return ", ".join(dict.fromkeys(cleaned))
+
+
 def _check_secrets(*texts: str) -> None:
     for text in texts:
         if any(pattern.search(text) for pattern in SECRET_PATTERNS):
@@ -250,7 +263,11 @@ def build_server(project_dir: str | Path, client: str = "unknown") -> FastMCP:
         supersedes: Annotated[
             str | None,
             Field(
-                description="Optional existing record id (e.g. 'dec:20261215-58417a') that this record replaces."
+                description=(
+                    "Optional existing record id or comma-separated ids "
+                    "(e.g. 'dec:20261215-58417a' or 'dec:20260101-aaaaaa, dec:20260101-bbbbbb') "
+                    "that this record replaces."
+                )
             ),
         ] = None,
     ) -> dict[str, Any]:
@@ -258,7 +275,9 @@ def build_server(project_dir: str | Path, client: str = "unknown") -> FastMCP:
 
         For `kind='decision'`, enforces the merged-format shape (`options`,
         `rejected`, `non_goals`, `revisit_when`). For `kind='rejected'`,
-        enforces `revisit_when`. Refuses obvious secrets before writing.
+        enforces `revisit_when`. `supersedes` accepts one existing record id or
+        comma-separated ids to resolve conflicting successors. Refuses obvious
+        secrets before writing.
         """
         if kind not in KINDS:
             raise RepoMemoryError("invalid_kind", f"kind must be one of {KINDS}.")
@@ -286,11 +305,7 @@ def build_server(project_dir: str | Path, client: str = "unknown") -> FastMCP:
                 revisit_when, code="invalid_revisit_when", label="revisit_when", max_len=500
             )
 
-        clean_supersedes: str | None = None
-        if supersedes is not None:
-            clean_supersedes = _validate_single_line(
-                supersedes, code="invalid_supersedes", label="supersedes", max_len=64
-            )
+        clean_supersedes = _validate_supersedes(supersedes)
 
         _check_secrets(
             clean_title,
