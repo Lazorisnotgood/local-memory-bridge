@@ -129,6 +129,104 @@ class RepoMemoryTest(unittest.TestCase):
         self.assertEqual(len(out2["results"]), 1)
 
     # -- brief ----------------------------------------------------------------
+    def test_conflicting_successors_merge_orders_and_resolution(self):
+        a, b = "dec:20260101-aaaaaa", "dec:20260101-bbbbbb"
+        base = "## [note:20260101-000000] Initial choice\n- kind: note\n\nUse local storage.\n"
+        left = (f"## [{a}] Storage choice\n- kind: decision\n"
+                "- supersedes: note:20260101-000000\n- non-goals: remote services\n\nUse files.\n")
+        right = (f"## [{b}] Storage choice\n- kind: decision\n"
+                 "- supersedes: note:20260101-000000\n- non-goals: local files\n\nUse a service.\n")
+        briefs = []
+        for branches in ((left, right), (right, left)):
+            with self.subTest(branches=branches):
+                self.mem.path.write_text(base + "\n".join(branches), encoding="utf-8")
+                brief = self.mem.brief()
+                briefs.append(brief)
+                for rid in (a, b):
+                    self.assertIn(f"- [{rid}] CONFLICTING SUCCESSORS:", brief)
+                self.assertIn("## Active decisions\n- (none yet)", brief)
+                self.assertNotIn("## Non-goals", brief)
+                self.assertIn(f"superseded by [{a}], [{b}]", brief)
+                hits = self.mem.search("storage")["results"]
+                initial = next(x for x in hits if x["record"].id == "note:20260101-000000")
+                self.assertEqual(initial["superseded_by"], f"{a}, {b}")
+                self.assertTrue({a, b}.issubset({x["record"].id for x in hits}))
+                resolved = self.mem.add_record(
+                    kind="decision", title="Use files after review",
+                    supersedes=f"{a}, {b}")
+                self.assertEqual(self.mem.load()[-1].supersedes,
+                                 f"{a}, {b}")
+                for word, rid in (("files", a), ("service", b)):
+                    hits = self.mem.search(word)["results"]
+                    stale = next(x for x in hits if x["record"].id == rid)
+                    self.assertEqual(stale["superseded_by"], resolved.id)
+                    self.assertIn(resolved.id, {x["record"].id for x in hits})
+                clean = self.mem.brief()
+                self.assertNotIn("CONFLICTING SUCCESSORS", clean)
+                self.assertIn(f"- [{resolved.id}] Use files after review", clean)
+                for rid in (a, b):
+                    self.assertIn(f"- [{rid}] Storage choice -> superseded by [{resolved.id}]", clean)
+        self.assertEqual(*briefs)
+
+    def test_descendant_conflicts_remain_until_all_leaves_resolved(self):
+        def record(rid, title, targets=""):
+            return (f"## [{rid}] {title}\n- kind: decision\n"
+                    f"- supersedes: {targets}\n- non-goals: {title}\n\n{title}\n")
+
+        old, a, b, a2, partial, full = [f"dec:20260101-{n:06d}" for n in range(6)]
+        other, x, y = [f"dec:20260102-{n:06d}" for n in range(3)]
+        base = record(old, "Original")
+        branches = [record(a, "Files", old), record(b, "Service", old),
+                    record(a2, "Revised files", a)]
+        independent = (record(other, "Other") + record(x, "Left", other)
+                       + record(y, "Right", other))
+        briefs = []
+        for ordered in (branches, list(reversed(branches))):
+            with self.subTest(order=ordered):
+                self.mem.path.write_text(base + "".join(ordered) + independent,
+                                         encoding="utf-8")
+                brief = self.mem.brief()
+                briefs.append(brief)
+                for rid in (b, a2, x, y):
+                    self.assertIn(f"- [{rid}] CONFLICTING SUCCESSORS:", brief)
+                self.assertIn("## Active decisions\n- (none yet)", brief)
+                self.assertNotIn("## Non-goals", brief)
+                with self.mem.path.open("a", encoding="utf-8") as stream:
+                    stream.write(record(partial, "Partial review", a2))
+                brief = self.mem.brief()
+                for rid in (b, partial, x, y):
+                    self.assertIn(f"- [{rid}] CONFLICTING SUCCESSORS:", brief)
+                with self.mem.path.open("a", encoding="utf-8") as stream:
+                    stream.write(record(full, "Full review", f"{b}, {partial}"))
+                brief = self.mem.brief()
+                self.assertIn(f"- [{full}] Full review\n", brief)
+                self.assertNotIn(f"- [{full}] CONFLICTING SUCCESSORS:", brief)
+                for rid in (x, y):
+                    self.assertIn(f"- [{rid}] CONFLICTING SUCCESSORS:", brief)
+        self.assertEqual(*briefs)
+
+    def test_normal_chain_has_no_conflicts(self):
+        previous = self.mem.add_record(kind="decision", title="First")
+        for title in ("Second", "Third"):
+            previous = self.mem.add_record(kind="decision", title=title,
+                                           supersedes=previous.id)
+        self.assertNotIn("CONFLICTING SUCCESSORS", self.mem.brief())
+
+    def test_duplicate_successors_are_not_conflicts(self):
+        old = self.mem.add_record(kind="note", title="Initial choice")
+        for client in ("alpha", "beta"):
+            self.mem.add_record(kind="decision", title="Use files", body="Same outcome.",
+                                client=client, supersedes=old.id)
+        self.assertNotIn("CONFLICTING SUCCESSORS", self.mem.brief())
+
+    def test_multi_target_validates_every_id(self):
+        old = self.mem.add_record(kind="note", title="Initial choice")
+        before = self.mem.path.read_bytes()
+        for targets in (f"{old.id}, missing", f"missing, {old.id}", f"{old.id},"):
+            with self.subTest(targets=targets), self.assertRaises(ValueError):
+                self.mem.add_record(kind="decision", title="Resolve", supersedes=targets)
+        self.assertEqual(self.mem.path.read_bytes(), before)
+
     def test_brief_sections(self):
         old, dec = self.seed_redis_story()
         self.mem.add_record(kind="rejected", title="Rejected: SMS reminders",

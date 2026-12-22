@@ -51,6 +51,25 @@ python3 lmb_repo.py --project-dir /path/to/project list
 On Windows, replace `python3` with `py -3`. `--project-dir` defaults to
 the current folder, so inside a project you can drop it.
 
+If records supersede the same record with different outcomes, `brief`
+tracks their current descendants and labels every remaining leaf
+`CONFLICTING SUCCESSORS`, excluding them from active instructions and
+derived non-goals. Replacing only one branch leaves the conflict unresolved,
+even if the replacement appears earlier in the file. Identical direct outcomes do not conflict;
+IDs, dates and clients are ignored when comparing outcomes. Conflict entries
+and superseded history are ordered by ID.
+
+Resolve a conflict by adding a record that supersedes every remaining leaf:
+
+```bash
+python3 lmb_repo.py add --kind decision --title "Use files after review" \
+  --supersedes "dec:20260101-aaaaaa, dec:20260101-bbbbbb"
+```
+
+Use the actual IDs from your file. The `supersedes` metadata field accepts
+the same comma-separated format; a single ID still works. `add` validates
+every target before writing.
+
 Then commit `.lmb/memory.md` (and `AGENTS.md`) with your code change —
 that commit is what carries the memory to the next tool.
 
@@ -117,7 +136,9 @@ merged-format & revisit-when enforcement, secret tripwire (including metadata),
 metadata/header injection and symlink refusal, active/superseded/rejected
 partition, superseded labelling + superseder co-return, cache~caching relaxed
 fallback, Arabic folding, brief sections, example fixture compatibility, and
-live stdio MCP protocol roundtrips.
+live stdio MCP protocol roundtrips. Conflict tests cover both file orders,
+partial and full resolution, independent groups, identical direct outcomes,
+and ordinary replacement chains.
 
 ## Warning
 
